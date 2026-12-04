@@ -9,10 +9,10 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Phiên dịch" />
   <title>Live Interpreter</title>
-  <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
-  <link rel="icon" href="/icons/icon-192.png" />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
@@ -83,8 +83,14 @@
       </section>
 
       <section>
+        <h3>Gemini API key</h3>
+        <input id="geminiKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Dán key từ aistudio.google.com/apikey" />
+        <p class="note">Key chỉ được lưu trên máy này và gửi thẳng tới Google. Không nằm trong code hay trên GitHub.</p>
+      </section>
+
+      <section hidden>
         <h3>Mật mã app</h3>
-        <input id="passcode" type="password" autocomplete="off" placeholder="Chỉ cần nếu bạn đã đặt APP_PASSCODE" />
+        <input id="passcode" type="password" autocomplete="off" placeholder="Chỉ cần nếu dùng bản server" />
       </section>
 
       <section>
@@ -94,6 +100,6 @@
     </form>
   </dialog>
 
-  <script src="/app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

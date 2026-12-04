@@ -9,7 +9,7 @@ import { handler } from "../netlify/functions/translate.mjs";
 const PORT = Number(process.env.PORT || 8888);
 const ROOT = new URL("../public/", import.meta.url).pathname;
 const TYPES = {
-  ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript",
+  ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".mjs": "text/javascript",
   ".png": "image/png", ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml",
 };
 

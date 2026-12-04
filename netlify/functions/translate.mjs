@@ -1,6 +1,6 @@
 // POST /api/translate  { audio: base64, mimeType, targets: ["Vietnamese", ...], context: [...] }
 // The Gemini key stays here on the server; the browser never sees it.
-import { DEFAULT_MODELS, translateAudio, validateInput } from "../lib/gemini.mjs";
+import { DEFAULT_MODELS, translateAudio, validateInput } from "../../public/lib/gemini.mjs";
 
 const json = (status, data) =>
   new Response(JSON.stringify(data), {

@@ -1,4 +1,8 @@
-// Live Interpreter: records short audio chunks, sends each to /api/translate, shows the result.
+// Live Interpreter: records short audio chunks, translates each with Gemini, shows the result.
+// With a Gemini key saved in Settings, the browser calls Gemini directly (works on GitHub Pages).
+// Without a key, it falls back to the optional server function at /api/translate.
+import { DEFAULT_MODELS, translateAudio, validateInput } from "./lib/gemini.mjs";
+
 (() => {
   "use strict";
 
@@ -34,6 +38,7 @@
     targets: store.get("targets", ["Vietnamese"]),
     chunkSec: store.get("chunkSec", 10),
     passcode: store.get("passcode", ""),
+    apiKey: store.get("geminiKey", ""),
     names: store.get("speakerNames", {}),
     entries: store.get("entries", []), // {speaker, language, text, translations, at}
     recording: false,
@@ -125,11 +130,29 @@
 
   async function translateBlob(blob, mimeType) {
     const audio = await blobToBase64(blob);
-    const res = await fetch("/api/translate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-app-passcode": state.passcode || "" },
-      body: JSON.stringify({ audio, mimeType, targets: state.targets, context: contextLines() }),
-    });
+    const payload = { audio, mimeType, targets: state.targets, context: contextLines() };
+
+    if (state.apiKey) {
+      const problem = validateInput(payload);
+      if (problem) throw new Error(problem);
+      const result = await translateAudio({ ...payload, apiKey: state.apiKey, models: DEFAULT_MODELS });
+      if (result.ok) return result.segments;
+      if (result.status === 503) throw new Error("Hết lượt miễn phí của Gemini hoặc máy chủ bận. Thử lại sau ít phút.");
+      if (/API key|API_KEY|PERMISSION|403|401/i.test(result.error)) throw new Error("Gemini API key không đúng. Vào Cài đặt để kiểm tra lại.");
+      throw new Error(result.error);
+    }
+
+    let res;
+    try {
+      res = await fetch("api/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-app-passcode": state.passcode || "" },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      throw new Error("Chưa có Gemini API key. Vào Cài đặt để dán key vào.");
+    }
+    if (res.status === 404 || res.status === 405) throw new Error("Chưa có Gemini API key. Vào Cài đặt để dán key vào.");
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       if (res.status === 401) throw new Error("Sai mật mã app. Vào Cài đặt để nhập lại.");
@@ -297,6 +320,7 @@
       b.classList.toggle("on", Number(b.dataset.sec) === state.chunkSec);
     });
     $("passcode").value = state.passcode;
+    $("geminiKey").value = state.apiKey;
   }
 
   // ---------- events ----------
@@ -313,6 +337,11 @@
   $("passcode").addEventListener("input", (e) => {
     state.passcode = e.target.value;
     store.set("passcode", state.passcode);
+  });
+
+  $("geminiKey").addEventListener("input", (e) => {
+    state.apiKey = e.target.value.trim();
+    store.set("geminiKey", state.apiKey);
   });
 
   feed.addEventListener("click", (e) => {
@@ -365,7 +394,10 @@
   // ---------- start ----------
   updateSummary();
   renderAll();
+  if (!state.apiKey && location.hostname.endsWith("github.io")) {
+    setStatus("Vào Cài đặt (bánh răng) để dán Gemini API key");
+  }
   if ("serviceWorker" in navigator) {
-    window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+    window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
   }
 })();

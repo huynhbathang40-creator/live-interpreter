@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handler } from "../netlify/functions/translate.mjs";
-import { normalizeMime, cleanResult, buildPrompt } from "../netlify/lib/gemini.mjs";
+import { normalizeMime, cleanResult, buildPrompt } from "../public/lib/gemini.mjs";
 
 const AUDIO = "A".repeat(400);
 const geminiOk = (segments) =>
