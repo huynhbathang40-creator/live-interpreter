@@ -1,7 +1,7 @@
 // Live Interpreter: records short audio chunks, translates each with Gemini, shows the result.
 // With a Gemini key saved in Settings, the browser calls Gemini directly (works on GitHub Pages).
 // Without a key, it falls back to the optional server function at /api/translate.
-import { DEFAULT_MODELS, translateAudio, validateInput } from "./lib/gemini.mjs";
+import { MODEL_ORDER, translateAudio, validateInput } from "./lib/gemini.mjs";
 
 (() => {
   "use strict";
@@ -20,6 +20,7 @@ import { DEFAULT_MODELS, translateAudio, validateInput } from "./lib/gemini.mjs"
   const SPEAKER_COLORS = ["#0a84ff", "#ff9f0a", "#30d158", "#bf5af2", "#ff375f", "#64d2ff"];
   const SILENCE_LEVEL = 0.012; // chunks quieter than this are skipped to save free quota
   const MAX_FILE_BYTES = 4 * 1024 * 1024;
+  const MAX_PARALLEL = 3; // chunks translated at the same time; results still show in order
 
   // ---------- small storage helpers (storage can be blocked, so never crash) ----------
   const store = {
@@ -36,7 +37,9 @@ import { DEFAULT_MODELS, translateAudio, validateInput } from "./lib/gemini.mjs"
 
   const state = {
     targets: store.get("targets", ["Vietnamese"]),
-    chunkSec: store.get("chunkSec", 10),
+    chunkSec: store.get("chunkSec", 6),
+    mode: store.get("mode", "fast"),
+    goodModel: "",
     passcode: store.get("passcode", ""),
     apiKey: store.get("geminiKey", ""),
     names: store.get("speakerNames", {}),
@@ -70,7 +73,8 @@ import { DEFAULT_MODELS, translateAudio, validateInput } from "./lib/gemini.mjs"
     who.type = "button";
     who.dataset.speaker = entry.speaker;
     who.title = "Chạm để đổi tên";
-    head.append(who, el("span", "badge", entry.language), el("span", "time", fmtTime(entry.at)));
+    const when = fmtTime(entry.at) + (entry.secs ? ` · ${entry.secs}s` : "");
+    head.append(who, el("span", "badge", entry.language), el("span", "time", when));
     card.append(head, el("p", "original", entry.text));
     for (const t of entry.translations) {
       if (!t.text) continue;
@@ -135,8 +139,14 @@ import { DEFAULT_MODELS, translateAudio, validateInput } from "./lib/gemini.mjs"
     if (state.apiKey) {
       const problem = validateInput(payload);
       if (problem) throw new Error(problem);
-      const result = await translateAudio({ ...payload, apiKey: state.apiKey, models: DEFAULT_MODELS });
-      if (result.ok) return result.segments;
+      const order = MODEL_ORDER[state.mode] || MODEL_ORDER.fast;
+      const models = state.goodModel ? [state.goodModel, ...order.filter((m) => m !== state.goodModel)] : order;
+      const result = await translateAudio({ ...payload, apiKey: state.apiKey, models });
+      if (result.ok) {
+        state.goodModel = result.model; // start with the model that worked next time
+        return result.segments;
+      }
+      if (result.network) throw new Error("Mạng yếu hoặc bị ngắt, đoạn này chưa dịch được. Giữ màn hình sáng và thử lại.");
       if (result.status === 503) throw new Error("Hết lượt miễn phí của Gemini hoặc máy chủ bận. Thử lại sau ít phút.");
       if (/API key|API_KEY|PERMISSION|403|401/i.test(result.error)) throw new Error("Gemini API key không đúng. Vào Cài đặt để kiểm tra lại.");
       throw new Error(result.error);
@@ -162,19 +172,39 @@ import { DEFAULT_MODELS, translateAudio, validateInput } from "./lib/gemini.mjs"
     return data.segments || [];
   }
 
-  // Chunks are translated one at a time, in order, so the conversation stays in sequence.
-  let queue = Promise.resolve();
+  // Several chunks are translated at once (up to MAX_PARALLEL), but shown strictly in order.
+  let showChain = Promise.resolve();
   let inFlight = 0;
+  let running = 0;
+  const waiting = [];
+
+  function runLimited(task) {
+    return new Promise((resolve, reject) => {
+      const go = () => {
+        running++;
+        task().then(resolve, reject).finally(() => {
+          running--;
+          if (waiting.length) waiting.shift()();
+        });
+      };
+      if (running < MAX_PARALLEL) go();
+      else waiting.push(go);
+    });
+  }
+
   function enqueue(blob, mimeType) {
     const card = addPending();
     inFlight++;
-    queue = queue.then(async () => {
+    const started = Date.now();
+    const work = runLimited(() => translateBlob(blob, mimeType));
+    showChain = showChain.then(async () => {
       try {
-        const segments = await translateBlob(blob, mimeType);
+        const segments = await work;
         card.remove();
         const at = Date.now();
+        const secs = Math.round((at - started) / 100) / 10;
         for (const s of segments) {
-          const entry = { ...s, at };
+          const entry = { ...s, at, secs };
           state.entries.push(entry);
           feed.append(renderEntry(entry));
         }
@@ -183,7 +213,10 @@ import { DEFAULT_MODELS, translateAudio, validateInput } from "./lib/gemini.mjs"
         empty.hidden = state.entries.length > 0;
         scrollDown();
       } catch (err) {
-        showError(card, err.message || "Không dịch được đoạn này.");
+        const msg = /load failed|failed to fetch|network/i.test(err?.message || "")
+          ? "Mạng yếu hoặc bị ngắt, đoạn này chưa dịch được."
+          : err.message || "Không dịch được đoạn này.";
+        showError(card, msg);
       } finally {
         inFlight--;
         if (!state.recording && inFlight === 0) setStatus("Sẵn sàng");
@@ -319,6 +352,9 @@ import { DEFAULT_MODELS, translateAudio, validateInput } from "./lib/gemini.mjs"
     document.querySelectorAll("#chunkSeg button").forEach((b) => {
       b.classList.toggle("on", Number(b.dataset.sec) === state.chunkSec);
     });
+    document.querySelectorAll("#modeSeg button").forEach((b) => {
+      b.classList.toggle("on", b.dataset.mode === state.mode);
+    });
     $("passcode").value = state.passcode;
     $("geminiKey").value = state.apiKey;
   }
@@ -331,6 +367,14 @@ import { DEFAULT_MODELS, translateAudio, validateInput } from "./lib/gemini.mjs"
     b.addEventListener("click", () => {
       state.chunkSec = Number(b.dataset.sec);
       store.set("chunkSec", state.chunkSec);
+      renderSettings();
+    })
+  );
+  document.querySelectorAll("#modeSeg button").forEach((b) =>
+    b.addEventListener("click", () => {
+      state.mode = b.dataset.mode;
+      state.goodModel = "";
+      store.set("mode", state.mode);
       renderSettings();
     })
   );

@@ -1,11 +1,36 @@
 // Shared logic for calling Gemini: build the prompt, call the API, clean the result.
 // Kept separate from the Netlify handler so it can be tested with a fake fetch.
 
-export const DEFAULT_MODELS = [
-  "gemini-3.8-flash",
-  "gemini-3.5-flash-lite",
-  "gemini-2.5-flash",
-];
+// "fast" tries the lighter model first; "accurate" tries the stronger one first.
+export const MODEL_ORDER = {
+  fast: ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"],
+  accurate: ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"],
+};
+export const DEFAULT_MODELS = MODEL_ORDER.fast;
+
+const REQUEST_TIMEOUT_MS = 30_000;
+
+// Keep "thinking" as low as each model allows: it adds seconds before the answer.
+export function thinkingFor(model) {
+  if (/flash-lite/.test(model) && /^gemini-3/.test(model)) return { thinkingLevel: "minimal" };
+  if (/^gemini-3/.test(model)) return { thinkingLevel: "low" };
+  if (/^gemini-2\.5/.test(model)) return { thinkingBudget: 0 };
+  return null;
+}
+
+function isNetworkError(err) {
+  return err?.name === "AbortError" || err?.name === "TypeError" || /load failed|failed to fetch|network/i.test(String(err?.message));
+}
+
+async function fetchWithTimeout(fetchImpl, url, opts) {
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS) : null;
+  try {
+    return await fetchImpl(url, ctrl ? { ...opts, signal: ctrl.signal } : opts);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
@@ -103,8 +128,9 @@ export function cleanResult(raw, targets) {
 }
 
 // Calls Gemini, trying the next model when one is missing, busy or out of free quota.
+// Network drops ("Load failed" on iPhone) are retried once before giving up.
 export async function translateAudio({ audio, mimeType, targets, context, apiKey, models, fetchImpl = fetch }) {
-  const body = {
+  const makeBody = (thinking) => ({
     contents: [
       {
         role: "user",
@@ -118,20 +144,49 @@ export async function translateAudio({ audio, mimeType, targets, context, apiKey
       temperature: 0.2,
       response_mime_type: "application/json",
       response_schema: RESPONSE_SCHEMA,
+      ...(thinking ? { thinkingConfig: thinking } : {}),
     },
+  });
+
+  const call = async (model, thinking) => {
+    const url = `${API_BASE}/${encodeURIComponent(model)}:generateContent`;
+    const opts = {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify(makeBody(thinking)),
+    };
+    try {
+      return await fetchWithTimeout(fetchImpl, url, opts);
+    } catch (err) {
+      if (!isNetworkError(err)) throw err;
+      await new Promise((r) => setTimeout(r, 800));
+      return fetchWithTimeout(fetchImpl, url, opts); // one retry
+    }
   };
 
   let lastError = "No model available.";
   for (const model of models) {
-    const res = await fetchImpl(`${API_BASE}/${encodeURIComponent(model)}:generateContent`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify(body),
-    });
+    let thinking = thinkingFor(model);
+    let res;
+    try {
+      res = await call(model, thinking);
+      if (res.status === 400 && thinking) {
+        // This model does not accept that thinking setting: ask again without it.
+        const detail = await res.clone().text().catch(() => "");
+        if (/thinking/i.test(detail)) {
+          thinking = null;
+          res = await call(model, null);
+        }
+      }
+    } catch (err) {
+      if (isNetworkError(err)) return { ok: false, status: 0, network: true, error: "Mất kết nối tới Gemini." };
+      throw err;
+    }
 
     if (res.ok) {
       const data = await res.json();
       const text = (data?.candidates?.[0]?.content?.parts || [])
+        .filter((p) => !p?.thought)
         .map((p) => p?.text || "")
         .join("");
       let parsed;

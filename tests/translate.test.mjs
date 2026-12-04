@@ -66,3 +66,42 @@ test("helpers", () => {
   assert.deepEqual(cleanResult({ segments: [{ text: "  " }] }, ["Vietnamese"]), []);
   assert.match(buildPrompt(["Vietnamese"], []), /start of the conversation/);
 });
+
+import { translateAudio, thinkingFor } from "../public/lib/gemini.mjs";
+
+test("thinking is kept low per model", () => {
+  assert.deepEqual(thinkingFor("gemini-3.5-flash-lite"), { thinkingLevel: "minimal" });
+  assert.deepEqual(thinkingFor("gemini-3.8-flash"), { thinkingLevel: "low" });
+  assert.deepEqual(thinkingFor("gemini-2.5-flash"), { thinkingBudget: 0 });
+});
+
+test("retries once after a network drop (Safari 'Load failed')", async () => {
+  let n = 0;
+  const fakeFetch = async () => {
+    n++;
+    if (n === 1) throw new TypeError("Load failed");
+    return geminiOk([{ speaker: "Speaker 1", language: "French", text: "Bonjour", translations: [] }]);
+  };
+  const r = await translateAudio({ audio: AUDIO, mimeType: "audio/mp4", targets: ["Vietnamese"], context: [], apiKey: "k", models: ["gemini-3.8-flash"], fetchImpl: fakeFetch });
+  assert.equal(r.ok, true);
+  assert.equal(n, 2);
+});
+
+test("two network drops report a network error", async () => {
+  const r = await translateAudio({ audio: AUDIO, targets: ["Vietnamese"], context: [], apiKey: "k", models: ["m"], fetchImpl: async () => { throw new TypeError("Load failed"); } });
+  assert.equal(r.ok, false);
+  assert.equal(r.network, true);
+});
+
+test("asks again without thinking when the model rejects it", async () => {
+  const bodies = [];
+  const fakeFetch = async (url, opts) => {
+    const b = JSON.parse(opts.body);
+    bodies.push(b.generationConfig.thinkingConfig);
+    if (b.generationConfig.thinkingConfig) return new Response("thinking_level is not supported", { status: 400 });
+    return geminiOk([]);
+  };
+  const r = await translateAudio({ audio: AUDIO, targets: ["Vietnamese"], context: [], apiKey: "k", models: ["gemini-3.8-flash"], fetchImpl: fakeFetch });
+  assert.equal(r.ok, true);
+  assert.deepEqual(bodies, [{ thinkingLevel: "low" }, undefined]);
+});

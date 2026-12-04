@@ -1,6 +1,6 @@
 // Caches the app shell so it opens fast and works as a home-screen app.
 // Translation itself always needs the internet.
-const CACHE = "interpreter-v2";
+const CACHE = "interpreter-v3";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "lib/gemini.mjs", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
