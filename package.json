@@ -1,0 +1,13 @@
+{
+  "name": "live-interpreter",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Record speech, auto-detect the language, split speakers and translate with Gemini.",
+  "scripts": {
+    "dev": "node scripts/dev-server.mjs",
+    "dev:mock": "MOCK_GEMINI=1 node scripts/dev-server.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "engines": { "node": ">=18" }
+}
